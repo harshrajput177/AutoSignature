@@ -218,7 +218,11 @@ app.post('/api/jobs/:jobId/start', uploadSig.single('signature'), (req, res) => 
         .join('\n');
       fs.writeFileSync(path.join(job.outputDir, 'report.csv'), '\uFEFF' + csv);
 
+      // Input PDFs are no longer needed once signed; free disk space immediately
+      fs.rmSync(job.inputDir, { recursive: true, force: true });
+
       job.currentFile = '';
+      job.completedAt = Date.now();
       job.status = 'done';
     } catch (err) {
       job.status = 'error';
@@ -306,6 +310,20 @@ if (fs.existsSync(frontendDist)) {
     res.sendFile(path.join(frontendDist, 'index.html'));
   });
 }
+
+// Auto-cleanup completed/stale jobs after 30 minutes to protect disk space
+const JOB_TTL_MS = 30 * 60 * 1000;
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, job] of jobs.entries()) {
+    const refTime = job.completedAt || job.createdAt;
+    if (now - refTime > JOB_TTL_MS) {
+      fs.rmSync(job.inputDir, { recursive: true, force: true });
+      fs.rmSync(job.outputDir, { recursive: true, force: true });
+      jobs.delete(id);
+    }
+  }
+}, 10 * 60 * 1000).unref();
 
 app.listen(PORT, () => {
   console.log(`PDF Signer Backend running on http://localhost:${PORT}`);

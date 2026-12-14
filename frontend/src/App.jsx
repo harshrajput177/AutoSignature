@@ -21,7 +21,11 @@ import {
 const MAX_FILES = 1000;
 const UPLOAD_CHUNK_SIZE = 50;
 const CARDS_PER_PAGE = 120;
-const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+const DEFAULT_PROD_API = 'https://autosignature-bofc.onrender.com';
+const API_BASE = (
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.DEV ? '' : DEFAULT_PROD_API)
+).replace(/\/$/, '');
 
 async function parseJsonSafe(res) {
   const text = await res.text();
