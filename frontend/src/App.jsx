@@ -21,6 +21,19 @@ import {
 const MAX_FILES = 1000;
 const UPLOAD_CHUNK_SIZE = 50;
 const CARDS_PER_PAGE = 120;
+const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+
+async function parseJsonSafe(res) {
+  const text = await res.text();
+  if (!text) {
+    throw new Error(`Empty response from server (HTTP ${res.status}). Check that the backend is running and VITE_API_URL is set.`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`Invalid JSON from server (HTTP ${res.status}). Check backend URL or server logs.`);
+  }
+}
 
 function formatBytes(bytes) {
   if (!bytes) return '0 B';
@@ -112,7 +125,7 @@ export default function App() {
   const handleReset = async () => {
     if (pollTimerRef.current) clearInterval(pollTimerRef.current);
     if (jobId) {
-      fetch(`/api/jobs/${jobId}`, { method: 'DELETE' }).catch(() => {});
+      fetch(`${API_BASE}/api/jobs/${jobId}`, { method: 'DELETE' }).catch(() => {});
     }
     setFiles([]);
     setJobId(null);
@@ -172,9 +185,10 @@ export default function App() {
 
     try {
       // 1. Create job
-      const jobRes = await fetch('/api/jobs', { method: 'POST' });
-      if (!jobRes.ok) throw new Error('Failed to create signing job');
-      const { jobId: newJobId } = await jobRes.json();
+      const jobRes = await fetch(`${API_BASE}/api/jobs`, { method: 'POST' });
+      const jobData = await parseJsonSafe(jobRes);
+      if (!jobRes.ok) throw new Error(jobData.error || 'Failed to create signing job');
+      const { jobId: newJobId } = jobData;
       setJobId(newJobId);
 
       // 2. Upload files in chunks of 50 so 1,000 PDFs upload reliably
@@ -186,13 +200,13 @@ export default function App() {
           formData.append('pdfs', item.file);
         }
 
-        const upRes = await fetch(`/api/jobs/${newJobId}/files`, {
+        const upRes = await fetch(`${API_BASE}/api/jobs/${newJobId}/files`, {
           method: 'POST',
           body: formData,
         });
+        const upData = await parseJsonSafe(upRes);
         if (!upRes.ok) {
-          const errData = await upRes.json().catch(() => ({}));
-          throw new Error(errData.error || 'Failed to upload PDFs');
+          throw new Error(upData.error || 'Failed to upload PDFs');
         }
         uploadedCount += chunk.length;
         setUploadProgress({ done: uploadedCount, total: files.length });
@@ -207,21 +221,21 @@ export default function App() {
         startData.append('signature', sigImageFile);
       }
 
-      const startRes = await fetch(`/api/jobs/${newJobId}/start`, {
+      const startRes = await fetch(`${API_BASE}/api/jobs/${newJobId}/start`, {
         method: 'POST',
         body: startData,
       });
+      const startJson = await parseJsonSafe(startRes);
       if (!startRes.ok) {
-        const errData = await startRes.json().catch(() => ({}));
-        throw new Error(errData.error || 'Failed to start PDF signing');
+        throw new Error(startJson.error || 'Failed to start PDF signing');
       }
 
       // 4. Poll status
       pollTimerRef.current = setInterval(async () => {
         try {
-          const stRes = await fetch(`/api/jobs/${newJobId}/status`);
+          const stRes = await fetch(`${API_BASE}/api/jobs/${newJobId}/status`);
           if (!stRes.ok) return;
-          const data = await stRes.json();
+          const data = await parseJsonSafe(stRes);
           setJobStatus(data);
 
           if (data.status === 'done') {
@@ -609,7 +623,7 @@ export default function App() {
             <div className="done-actions">
               <a
                 className="btn-ilovepdf-primary download-btn"
-                href={`/api/jobs/${jobId}/download`}
+                href={`${API_BASE}/api/jobs/${jobId}/download`}
                 download
               >
                 <Download size={24} />
@@ -619,7 +633,7 @@ export default function App() {
               <div className="done-secondary-actions">
                 <a
                   className="btn-outline"
-                  href={`/api/jobs/${jobId}/report`}
+                  href={`${API_BASE}/api/jobs/${jobId}/report`}
                   download="report.csv"
                 >
                   <FileSpreadsheet size={18} />
@@ -694,7 +708,7 @@ export default function App() {
                         {r.ok ? (
                           <a
                             className="link-download"
-                            href={`/api/jobs/${jobId}/file/${encodeURIComponent(r.file)}`}
+                            href={`${API_BASE}/api/jobs/${jobId}/file/${encodeURIComponent(r.file)}`}
                             download
                           >
                             <Download size={14} /> PDF

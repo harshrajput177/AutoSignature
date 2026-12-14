@@ -17,7 +17,7 @@ const OUTPUTS_DIR = path.join(DATA_DIR, 'outputs');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(OUTPUTS_DIR, { recursive: true });
 
-app.use(cors());
+app.use(cors({ exposedHeaders: ['Content-Disposition'] }));
 app.use(express.json());
 
 // In-memory job store
@@ -292,6 +292,10 @@ app.delete('/api/jobs/:jobId', (req, res) => {
   fs.rmSync(job.outputDir, { recursive: true, force: true });
   jobs.delete(req.params.jobId);
   res.json({ ok: true });
+});
+
+app.use('/api', (req, res) => {
+  res.status(404).json({ error: 'API route not found' });
 });
 
 // Serve built frontend if available
