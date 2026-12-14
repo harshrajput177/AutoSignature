@@ -308,8 +308,8 @@ export default function App() {
       <header className="navbar">
         <div className="navbar-left" onClick={stage !== 'processing' ? handleReset : undefined}>
           <div className="logo">
-            <span className="logo-i">i</span>
-            <Heart className="logo-heart" size={20} fill="#e5322d" color="#e5322d" />
+            <span className="logo-i"></span>
+            KLK
             <span className="logo-text">PDF</span>
             <span className="logo-badge">SIGNER</span>
           </div>
