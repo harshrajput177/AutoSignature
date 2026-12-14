@@ -127,33 +127,66 @@ function findNameLabel(pages) {
   return best;
 }
 
+// Ek text line se signature ki position (label ka end X, Y) nikalta hai
+function labelFromLine(pageIndex, l) {
+  // Trailing underline items ("______") ko label ke end X me count nahi karte
+  const nonUnderlineItems = l.items.filter((i) => !/^[\s_—–.\-]+$/.test(i.str));
+  let hasUnderline = nonUnderlineItems.length < l.items.length;
+  const refItems = nonUnderlineItems.length > 0 ? nonUnderlineItems : l.items;
+
+  const last = refItems[refItems.length - 1];
+  let endX = Math.max(...refItems.map((i) => i.x + i.w));
+  const inlineUnderline = last.str.match(/^(.*?)([_—–]{3,})\s*$/);
+  if (inlineUnderline) {
+    hasUnderline = true;
+    const ratio = Math.max(0.1, inlineUnderline[1].length / last.str.length);
+    endX = last.x + last.w * ratio;
+  }
+  return { pageIndex, x: endX, startX: refItems[0].x, y: l.y, h: last.h, hasUnderline };
+}
+
+const DATE_RE = /दिनांक|दिनाक|\bdate\b|\d{1,2}\s*[./-]\s*\d{1,2}\s*[./-]\s*\d{2,4}/i;
+
 function findSignLabel(pages) {
+  const norm = (s) => s.normalize('NFC').replace(/[\s\u200B-\u200D\uFEFF]+/g, '');
+
+  // PASS 1: Hindi text se dhoondho ("हस्ताक्षर" ya "उपभोक्ता के ...:")
   let best = null;
   for (const pg of pages) {
-    const lines = groupLines(pg.items);
-    for (const l of lines) {
-      const compact = l.text.replace(/[\s\u200B-\u200D\uFEFF]+/g, '');
-      if (!/हस्ता|हस्त|हस.*क्षर|हस्ताक्षर/.test(compact)) continue;
+    for (const l of groupLines(pg.items)) {
+      const c = norm(l.text);
+      const byWord = /हस्ता|हस्त|हस.*क्षर|क्षर/.test(c);
+      const byOwner = /उपभोक्ता?के/.test(c) && !/नाम|खाता|संख्या/.test(c) && c.length < 40;
+      if (!byWord && !byOwner) continue;
 
-      // Exclude trailing underline items ("______") when finding the label end X
-      const nonUnderlineItems = l.items.filter((i) => !/^[\s_—–.\-]+$/.test(i.str));
-      let hasUnderline = nonUnderlineItems.length < l.items.length;
-      const refItems = nonUnderlineItems.length > 0 ? nonUnderlineItems : l.items;
-
-      const last = refItems[refItems.length - 1];
-      let endX = Math.max(...refItems.map((i) => i.x + i.w));
-      const inlineUnderline = last.str.match(/^(.*?)([_—–]{3,})\s*$/);
-      if (inlineUnderline) {
-        hasUnderline = true;
-        const ratio = Math.max(0.1, inlineUnderline[1].length / last.str.length);
-        endX = last.x + last.w * ratio;
-      }
-      const startX = refItems[0].x;
-      const cand = { pageIndex: pg.pageIndex, x: endX, startX, y: l.y, h: last.h, hasUnderline };
+      const cand = labelFromLine(pg.pageIndex, l);
       if (!best || cand.pageIndex > best.pageIndex || (cand.pageIndex === best.pageIndex && cand.y < best.y)) best = cand;
     }
   }
-  return best;
+  if (best) return best;
+
+  // PASS 2/3: Hindi text garbled/alag ho to position se dhoondho.
+  // Consent form me signature line hamesha "दिनांक / Date" line ke THEEK UPAR hoti hai.
+  const lastPg = [...pages].reverse().find((p) => p.items.length > 0);
+  if (!lastPg) return null;
+  const lines = groupLines(lastPg.items);
+  if (lines.length < 2) return null;
+
+  // sabse neeche wali date-jaisi line
+  let dateIdx = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (DATE_RE.test(lines[i].text)) { dateIdx = i; break; }
+  }
+
+  if (dateIdx > 0 && lines[dateIdx - 1].y - lines[dateIdx].y < 90) {
+    return labelFromLine(lastPg.pageIndex, lines[dateIdx - 1]);
+  }
+
+  // Date line bhi na mile: aakhri line agar ":" ya underline pe khatam ho to wahi label hai
+  const bottom = lines[lines.length - 1];
+  if (/[:：]\s*$|_{3,}/.test(bottom.text)) return labelFromLine(lastPg.pageIndex, bottom);
+
+  return null;
 }
 
 const translitCache = new Map();
@@ -200,6 +233,19 @@ function createContext(options = {}) {
   return ctx;
 }
 
+// Error aaye to report.csv me last 3 lines + codepoints dikhane ke liye (debug)
+function debugTail(pages) {
+  try {
+    const lastPg = [...pages].reverse().find((p) => p.items.length > 0);
+    return groupLines(lastPg.items)
+      .slice(-3)
+      .map((l) => `${JSON.stringify(l.text)} [${[...l.text.slice(0, 12)].map((c) => c.codePointAt(0).toString(16)).join(' ')}]`)
+      .join(' || ');
+  } catch (e) {
+    return '';
+  }
+}
+
 async function signPdfFile(inPath, outPath, ctx) {
   const config = ctx.config;
   const bytes = fs.readFileSync(inPath);
@@ -209,11 +255,13 @@ async function signPdfFile(inPath, outPath, ctx) {
   if (totalText === 0) throw new Error('PDF me text nahi mila (scanned/image PDF - OCR chahiye)');
 
   const nameEn = findCustomerName(pages);
-  if (!nameEn) throw new Error('उपभोक्ता का नाम wali line nahi mili');
+  if (!nameEn) throw new Error(`उपभोक्ता का नाम wali line nahi mili | last lines: ${debugTail(pages)}`);
 
   const signLabel = findSignLabel(pages);
   const nameLabel = signLabel ? null : findNameLabel(pages);
-  if (!signLabel && !nameLabel) throw new Error('न "हस्ताक्षर" line mili, न "Name :" label');
+  if (!signLabel && !nameLabel) {
+    throw new Error(`न "हस्ताक्षर" line mili, न "Name :" label | last lines: ${debugTail(pages)}`);
+  }
   const mode = signLabel ? 'SIGN' : 'NAME';
 
   let nameText = await toHindi(nameEn, config);
@@ -287,4 +335,9 @@ module.exports = {
   DEFAULT_CONFIG,
   createContext,
   signPdfFile,
+  // debug ke liye
+  extractItems,
+  groupLines,
+  findSignLabel,
+  findCustomerName,
 };
