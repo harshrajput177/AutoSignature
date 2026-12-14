@@ -132,11 +132,24 @@ function findSignLabel(pages) {
   for (const pg of pages) {
     const lines = groupLines(pg.items);
     for (const l of lines) {
-      if (!/हस्ता|हस्त|हस्ताक्षर/.test(l.text)) continue;
-      const last = l.items[l.items.length - 1];
-      const endX = Math.max(...l.items.map((i) => i.x + i.w));
-      const startX = l.items[0].x;
-      const cand = { pageIndex: pg.pageIndex, x: endX, startX, y: l.y, h: last.h };
+      const compact = l.text.replace(/[\s\u200B-\u200D\uFEFF]+/g, '');
+      if (!/हस्ता|हस्त|हस.*क्षर|हस्ताक्षर/.test(compact)) continue;
+
+      // Exclude trailing underline items ("______") when finding the label end X
+      const nonUnderlineItems = l.items.filter((i) => !/^[\s_—–.\-]+$/.test(i.str));
+      let hasUnderline = nonUnderlineItems.length < l.items.length;
+      const refItems = nonUnderlineItems.length > 0 ? nonUnderlineItems : l.items;
+
+      const last = refItems[refItems.length - 1];
+      let endX = Math.max(...refItems.map((i) => i.x + i.w));
+      const inlineUnderline = last.str.match(/^(.*?)([_—–]{3,})\s*$/);
+      if (inlineUnderline) {
+        hasUnderline = true;
+        const ratio = Math.max(0.1, inlineUnderline[1].length / last.str.length);
+        endX = last.x + last.w * ratio;
+      }
+      const startX = refItems[0].x;
+      const cand = { pageIndex: pg.pageIndex, x: endX, startX, y: l.y, h: last.h, hasUnderline };
       if (!best || cand.pageIndex > best.pageIndex || (cand.pageIndex === best.pageIndex && cand.y < best.y)) best = cand;
     }
   }
@@ -222,8 +235,10 @@ async function signPdfFile(inPath, outPath, ctx) {
   if (mode === 'SIGN') {
     const page = pdf.getPage(signLabel.pageIndex);
     const pageW = page.getWidth();
-    const x = signLabel.x + config.signGapX + (jit ? rand(-4, 8) : 0);
-    const y = signLabel.y + config.signBaselineAdjust + (jit ? rand(-2, 2) : 0);
+    const gapX = signLabel.hasUnderline ? 18 : config.signGapX;
+    const baseAdj = signLabel.hasUnderline ? 4 : config.signBaselineAdjust;
+    const x = signLabel.x + gapX + (jit ? rand(-4, 8) : 0);
+    const y = signLabel.y + baseAdj + (jit ? rand(-2, 2) : 0);
     const tilt = jit ? rand(1, 5) : 3;
 
     if (sigImage) {
