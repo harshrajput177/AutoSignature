@@ -145,47 +145,75 @@ function labelFromLine(pageIndex, l) {
   return { pageIndex, x: endX, startX: refItems[0].x, y: l.y, h: last.h, hasUnderline };
 }
 
-const DATE_RE = /दिनांक|दिनाक|\bdate\b|\d{1,2}\s*[./-]\s*\d{1,2}\s*[./-]\s*\d{2,4}/i;
+const DATE_LABEL_RE = /दिनांक|दिनाक|\bdate\b/i;
+const DATE_NUM_RE = /\d{1,2}\s*[./-]\s*\d{1,2}\s*[./-]\s*\d{2,4}/;
+const MAX_LINE_GAP = 90; // sign line aur date line ke beech max doori (pt)
+
+// Line ":" ya "____" pe khatam hoti ho (yaani label jaisi line)
+const isLabelLike = (t) => t.length < 70 && (/[:：]\s*$/.test(t) || /_{3,}/.test(t));
+
+// Sabse neeche wali "दिनांक / Date" line ka index (lines top->bottom sorted hain)
+function findDateIdx(lines) {
+  for (let i = lines.length - 1; i >= 0; i--) if (DATE_LABEL_RE.test(lines[i].text)) return i;
+  for (let i = lines.length - 1; i >= 0; i--) if (DATE_NUM_RE.test(lines[i].text)) return i;
+  return -1;
+}
 
 function findSignLabel(pages) {
   const norm = (s) => s.normalize('NFC').replace(/[\s\u200B-\u200D\uFEFF]+/g, '');
+  const better = (cand, best) =>
+    !best || cand.pageIndex > best.pageIndex || (cand.pageIndex === best.pageIndex && cand.y < best.y);
 
   // PASS 1: Hindi text se dhoondho ("हस्ताक्षर" ya "उपभोक्ता के ...:")
+  // Date line aur uske neeche wali lines sign line nahi ho sakti.
   let best = null;
+  let bestCtx = null;
   for (const pg of pages) {
-    for (const l of groupLines(pg.items)) {
+    const lines = groupLines(pg.items);
+    const dateIdx = findDateIdx(lines);
+    lines.forEach((l, i) => {
+      if (dateIdx >= 0 && i >= dateIdx) return;
+      if (DATE_LABEL_RE.test(l.text)) return;
+
       const c = norm(l.text);
       const byWord = /हस्ता|हस्त|हस.*क्षर|क्षर/.test(c);
       const byOwner = /उपभोक्ता?के/.test(c) && !/नाम|खाता|संख्या/.test(c) && c.length < 40;
-      if (!byWord && !byOwner) continue;
+      if (!byWord && !byOwner) return;
 
       const cand = labelFromLine(pg.pageIndex, l);
-      if (!best || cand.pageIndex > best.pageIndex || (cand.pageIndex === best.pageIndex && cand.y < best.y)) best = cand;
-    }
+      if (better(cand, best)) { best = cand; bestCtx = { lines, idx: i, pageIndex: pg.pageIndex }; }
+    });
   }
-  if (best) return best;
+  if (best) {
+    // Safety: agar chuni hui line page ki sabse aakhri line hai aur uske upar bhi label jaisi
+    // line hai, to asli signature line upar wali hai (neeche wali date line hogi).
+    const { lines, idx, pageIndex } = bestCtx;
+    if (idx === lines.length - 1 && idx > 0 && lines[idx - 1].y - lines[idx].y < MAX_LINE_GAP && isLabelLike(lines[idx - 1].text)) {
+      return labelFromLine(pageIndex, lines[idx - 1]);
+    }
+    return best;
+  }
 
-  // PASS 2/3: Hindi text garbled/alag ho to position se dhoondho.
-  // Consent form me signature line hamesha "दिनांक / Date" line ke THEEK UPAR hoti hai.
+  // PASS 2: Hindi text garbled/alag ho to position se dhoondho.
+  // Signature line hamesha "दिनांक / Date" line ke THEEK UPAR hoti hai.
   const lastPg = [...pages].reverse().find((p) => p.items.length > 0);
   if (!lastPg) return null;
   const lines = groupLines(lastPg.items);
   if (lines.length < 2) return null;
 
-  // sabse neeche wali date-jaisi line
-  let dateIdx = -1;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (DATE_RE.test(lines[i].text)) { dateIdx = i; break; }
-  }
-
-  if (dateIdx > 0 && lines[dateIdx - 1].y - lines[dateIdx].y < 90) {
+  const dateIdx = findDateIdx(lines);
+  if (dateIdx > 0 && lines[dateIdx - 1].y - lines[dateIdx].y < MAX_LINE_GAP) {
     return labelFromLine(lastPg.pageIndex, lines[dateIdx - 1]);
   }
 
-  // Date line bhi na mile: aakhri line agar ":" ya underline pe khatam ho to wahi label hai
-  const bottom = lines[lines.length - 1];
-  if (/[:：]\s*$|_{3,}/.test(bottom.text)) return labelFromLine(lastPg.pageIndex, bottom);
-
+  // Date line pehchaani nahi gayi: aakhri 2 lines dekho
+  const n = lines.length;
+  const bottom = lines[n - 1];
+  const above = lines[n - 2];
+  if (isLabelLike(bottom.text)) {
+    if (isLabelLike(above.text) && above.y - bottom.y < MAX_LINE_GAP) return labelFromLine(lastPg.pageIndex, above);
+    return labelFromLine(lastPg.pageIndex, bottom);
+  }
   return null;
 }
 
@@ -263,6 +291,7 @@ async function signPdfFile(inPath, outPath, ctx) {
     throw new Error(`न "हस्ताक्षर" line mili, न "Name :" label | last lines: ${debugTail(pages)}`);
   }
   const mode = signLabel ? 'SIGN' : 'NAME';
+  if (signLabel) console.log(`[sign] ${path.basename(inPath)} page=${signLabel.pageIndex} y=${signLabel.y.toFixed(1)} x=${signLabel.x.toFixed(1)} underline=${signLabel.hasUnderline}`);
 
   let nameText = await toHindi(nameEn, config);
   let usedEnglish = false;
